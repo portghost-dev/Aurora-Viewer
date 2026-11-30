@@ -31,6 +31,7 @@ mod threads;
 mod watchdog;
 mod window;
 
+pub use native::{quit_asked, quit_started};
 #[cfg(test)]
 pub(crate) use summary::state_value as summary_state_value;
 #[cfg(test)]

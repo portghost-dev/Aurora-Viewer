@@ -999,6 +999,15 @@ impl MeshStreamer {
         }
     }
 
+    pub fn clear(&mut self) {
+        self.dropped.extend(self.by_key.drain().map(|(key, _)| key));
+        self.entries.clear();
+        self.todo.clear();
+        self.moved.clear();
+        self.fetching = 0;
+        self.meta_generation += 1;
+    }
+
     pub fn on_geometry_done(&mut self, id: &Uuid, lod: u8) {
         if let Some(e) = self.entries.get_mut(id) {
             e.building.remove(&lod);

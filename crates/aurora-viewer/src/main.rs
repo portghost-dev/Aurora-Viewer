@@ -24,6 +24,7 @@ mod autopilot;
 mod autoreplace;
 mod avatar_align;
 mod avatar_studio;
+mod avatar_tint;
 mod blender_live;
 #[cfg(any(windows, target_os = "linux"))]
 mod dlss_install;

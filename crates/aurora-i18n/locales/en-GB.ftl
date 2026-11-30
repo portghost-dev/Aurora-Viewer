@@ -865,3 +865,5 @@ notecard-lsl-demo =
     { "    }" }
     { "}" }
     ```
+tray-menu-color = Colour
+tray-color-gray = Grey

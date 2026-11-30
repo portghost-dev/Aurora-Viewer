@@ -772,8 +772,10 @@ fn parse_stat(text: &str) -> Option<Stat> {
 /// The desktop ending the session (log out, shutdown) stops programs with
 /// SIGTERM, a closed terminal with SIGHUP, Ctrl+C with SIGINT: the viewer
 /// did not crash. The signal leaves the session's `system-ending` marker,
-/// as Windows' watcher does when the system ends, then ends the process
-/// exactly as before. The Legacy Viewer quits on these signals
+/// as Windows' watcher does when the system ends, then asks the viewer to
+/// quit; a second signal ends the process. The marker goes once the quit is
+/// under way, so that a fault in it is still reported.
+/// The Legacy Viewer quits on these signals
 /// (LLApp::setQuitting from default_unix_signal_handler,
 /// indra/llcommon/llapp.cpp).
 #[cfg(target_os = "linux")]
@@ -782,6 +784,22 @@ mod ending {
     use std::os::unix::ffi::OsStringExt;
     use std::path::Path;
     use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static ASKED: AtomicBool = AtomicBool::new(false);
+
+    pub fn asked() -> bool {
+        ASKED.swap(false, Ordering::Relaxed)
+    }
+
+    pub fn started() {
+        if let Some(path) = MARKER.get() {
+            // SAFETY: the path is a C string that lives as long as the process.
+            unsafe {
+                libc::unlink(path.as_ptr());
+            }
+        }
+    }
 
     static MARKER: OnceLock<CString> = OnceLock::new();
 
@@ -814,7 +832,7 @@ mod ending {
         Ok(())
     }
 
-    extern "C" fn on_signal(signal: libc::c_int) {
+    extern "C" fn on_signal(_signal: libc::c_int) {
         if let Some(path) = MARKER.get() {
             // SAFETY: open and close are async-signal-safe; the path is a
             // C string that lives as long as the process.
@@ -825,14 +843,29 @@ mod ending {
                 }
             }
         }
-        // SA_RESETHAND gave the signal its default action back: it now
-        // ends the process as it would have without this handler.
-        // SAFETY: raise is async-signal-safe.
-        unsafe {
-            libc::raise(signal);
-        }
+        // SA_RESETHAND gave the signal its default action back: a second
+        // one ends the process.
+        ASKED.store(true, Ordering::Relaxed);
     }
 }
+
+#[cfg(target_os = "linux")]
+pub fn quit_asked() -> bool {
+    ending::asked()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn quit_asked() -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+pub fn quit_started() {
+    ending::started();
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn quit_started() {}
 
 #[cfg(target_os = "linux")]
 mod platform {

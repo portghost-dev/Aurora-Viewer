@@ -6056,6 +6056,7 @@ impl World {
                 if named {
                     n.link_name(entry, from.clone(), notifications::NameTarget::Avatar(im.from_agent_id));
                 }
+                n.hush(entry, im.from_agent_id);
                 if self.receive_inventory_offer(im, entry) {
                     return true;
                 }
@@ -6858,6 +6859,11 @@ impl World {
             return;
         };
         let (from, text) = (line.source, line.text.clone());
+        // a quiet conversation: its messages still arrive and count, and
+        // only a line that names us or holds a keyword alert shows a card
+        if self.notifications.quieted.contains(&m.session) && !self.calls_us(&line.from, &text) {
+            return;
+        }
         let group = m.kind != ImKind::Private;
         // an emote reads "Jane waves", as LLToastIMPanel writes it
         let emote = attention::emote_line(&line.from, &text);
@@ -6882,6 +6888,20 @@ impl World {
                 notifications::NameTarget::Group(m.session),
             );
         }
+    }
+
+    /// The line holds one of the keyword alerts, or one of the words of our
+    /// name (three letters or more), whatever its case.
+    fn calls_us(&self, from: &str, text: &str) -> bool {
+        if crate::keywords::matches(from, text, false) {
+            return true;
+        }
+        let text = text.to_lowercase();
+        self.own_name()
+            .to_lowercase()
+            .split_whitespace()
+            .filter(|word| word.chars().count() >= 3 && *word != "resident")
+            .any(|word| text.contains(word))
     }
 
     /// Show `conversation` in the Conversations window. `to_type` gives its

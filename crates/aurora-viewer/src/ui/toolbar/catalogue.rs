@@ -159,6 +159,7 @@ pub const COMMANDS: &[Command] = commands![
     "second_camera", "device-cctv-filled", "second-camera-title", true;
     // Aurora's own: the viewer steps back for a game (app/gaming_mode.rs)
     "gaming_mode", "device-gamepad-2-filled", "toolbar-command-gaming-mode", true;
+    "send_to_tray", "layout-bottombar-collapse-filled", "toolbar-command-send-to-tray", cfg!(target_os = "linux");
     // Firestorm's, not in Aurora yet
     "avatar", "user-circle", "toolbar-command-avatar", true;
     "destinations", "map-2", "toolbar-command-destinations", true;

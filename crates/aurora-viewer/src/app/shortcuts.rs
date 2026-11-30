@@ -178,6 +178,59 @@ impl App {
         );
     }
 
+    /// A card of the notification center answered. An offer kept or
+    /// rejected from its card: the card stays, and shows what follows the
+    /// answer (`ui::card_offer`). The entry itself is answered and leaves as
+    /// ever; a message entry of the giver takes its place in the center,
+    /// with no fold and no new card.
+    pub(super) fn respond_card(
+        &mut self,
+        id: u64,
+        r: crate::world::notifications::Response,
+    ) -> (Vec<aurora_net::NetCommand>, Option<String>) {
+        use crate::world::notifications::{NameTarget, Response};
+        let kept = matches!(r, Response::Accept);
+        let after = matches!(r, Response::Accept | Response::Decline)
+            .then(|| self.world.notifications.list.iter().find(|n| n.id == id))
+            .flatten()
+            .and_then(|n| Some((crate::ui::card_offer::answered(&self.world, n, kept)?, n.name_links.clone())));
+        let answer = self.world.respond_notification(id, r);
+        if let Some((after, links)) = after {
+            let list = &mut self.world.notifications;
+            let card = list.push_message(after.giver, after.giver, after.title.clone(), String::new(), false);
+            list.after_offer.insert(card);
+            for link in links {
+                list.link_name(card, link.name, link.target);
+            }
+            if !after.task {
+                list.link_name(card, after.title.clone(), NameTarget::Avatar(after.giver));
+            }
+            crate::ui::card_offer::set_after(&self.egui_ctx, card, after);
+            self.notif_ui.center.replaced(id, card);
+        }
+        answer
+    }
+
+    /// The newest message card takes the keyboard for a reply
+    /// (`ui::card_reply`); once the card has folded back, its conversation
+    /// opens ready to type in, as a click on the card does.
+    pub(super) fn reply_to_card(&mut self) {
+        use crate::world::notifications::Data;
+        let newest = self.world.notifications.list.iter().rev().find_map(|n| match n.data {
+            Data::Message { session, .. } if !n.read => Some((n.id, session)),
+            _ => None,
+        });
+        let Some((id, session)) = newest else {
+            return;
+        };
+        let out = self.notif_ui.center.peek.iter().any(|p| p.id == id && p.folding.is_none());
+        if out {
+            crate::ui::card_reply::begin(&self.egui_ctx, session);
+        } else {
+            super::open_notification_to_type(&self.egui_ctx, &mut self.world, &mut self.panels.chat, id);
+        }
+    }
+
     /// Advanced › Shortcuts › Look at Last Chatter (Ctrl+\). Port of
     /// LLAgentCamera::lookAtLastChat (indra/newview/llagentcamera.cpp,
     /// originally LGPL 2.1): in third person only, the avatar stops and the

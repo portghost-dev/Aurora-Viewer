@@ -103,6 +103,9 @@ pub struct CenterUi {
     unrolled_height: f32,
     /// The width of the panel's content this frame.
     inner_width: f32,
+    /// The conversation whose card is being answered (`card_reply::held`):
+    /// it neither times out nor folds.
+    pub hold: Option<uuid::Uuid>,
 }
 
 /// What the frame tells the center besides its notifications.
@@ -120,6 +123,46 @@ pub struct Moment {
     /// The friends' toasts stand at the top right, where the cards unroll:
     /// they wait while the cards or the list are out.
     pub under_bell: bool,
+}
+
+impl CenterUi {
+    /// The entry `new` took the place of `old`: the same card, in the same
+    /// place, with its whole time again.
+    pub fn replaced(&mut self, old: u64, new: u64) {
+        for p in &mut self.peek {
+            if p.id == old {
+                p.id = new;
+                p.left = p.total;
+                p.folding = None;
+                p.pinned = false;
+            }
+        }
+        if let Some(height) = self.heights.remove(&old) {
+            self.heights.insert(new, height);
+        }
+        self.last_seen = self.last_seen.max(new);
+    }
+}
+
+/// The rolled-out cards alone, where there is no bell to unroll them
+/// from: the viewer in the tray draws them on a surface of their own
+/// (`App::tray_cards`). The same cards, drawn by the same code as under
+/// the bell (`rolled_out`); their times run in `update`, which the caller
+/// runs first.
+pub fn cards_alone(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icons: &Icons,
+    world: &World,
+    list: &mut Notifications,
+    nui: &mut NotifUi,
+    env: &mut ToastEnv<'_>,
+) -> Vec<(u64, Response)> {
+    let now = ui.ctx().input(|i| i.time);
+    nui.center.inner_width = ui.available_width();
+    let mut answers = Vec::new();
+    rolled_out(ui, p, icons, world, list, nui, env, now, &mut answers);
+    answers
 }
 
 /// How long `n` stays rolled out.
@@ -227,9 +270,17 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
         c.peek.sort_by_key(|p| p.id);
     }
     for p in c.peek.iter_mut() {
-        let gone = !list.list.iter().any(|n| n.id == p.id && (p.pinned || !n.read) && card(n));
+        let gone = !list
+            .list
+            .iter()
+            .any(|n| n.id == p.id && (p.pinned || !n.read) && !n.quiet && card(n));
+        let held = c.hold.is_some_and(|held| {
+            list.list
+                .iter()
+                .any(|n| n.id == p.id && matches!(n.data, Data::Message { session, .. } if session == held))
+        });
         if p.folding.is_none() {
-            if !m.hovered && !p.pinned {
+            if !m.hovered && !p.pinned && !held {
                 p.left -= dt;
             }
             if (p.left <= 0.0 && !p.pinned) || gone {
@@ -385,6 +436,7 @@ pub fn show(
         .panel
         .zip(ctx.pointer_hover_pos())
         .is_some_and(|(r, pos)| r.contains(pos));
+    nui.center.hold = super::card_reply::held(ctx);
     let moving = update(
         list,
         &mut nui.center,
@@ -915,7 +967,12 @@ fn center_card(
     }
     let read = n.read;
     let inner = ui.scope(|ui| {
-        if matches!(n.data, Data::Message { .. }) {
+        if let Some(after) = super::card_offer::after(ui.ctx(), n.id) {
+            // an offer answered from this card: what follows, in its place
+            super::card_offer::answered_card(ui, p, icons, world, n, &after)
+        } else if matches!(n.data, Data::Inventory { .. }) {
+            super::card_offer::offer(ui, p, icons, world, n)
+        } else if matches!(n.data, Data::Message { .. }) {
             cards::person_card(ui, p, icons, world, env, wanted, n, false)
         } else {
             cards::card(ui, p, icons, world, env.images, wanted_images, n, false, true)

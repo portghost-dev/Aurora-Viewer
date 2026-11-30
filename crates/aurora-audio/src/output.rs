@@ -52,6 +52,8 @@ const OUTPUT_QUEUE_SECS: f64 = 0.04;
 struct StreamHealth {
     /// The device reported the stream lost.
     failed: AtomicBool,
+    /// The stream was paused: the wait before its next callback is no gap.
+    rested: AtomicBool,
     /// Sound queued in the device (µs; 0 when the device chose).
     queued_us: u32,
     /// Callbacks that came after the queued sound had run out.
@@ -68,6 +70,7 @@ impl StreamHealth {
     fn new(queued: Duration) -> Self {
         Self {
             failed: AtomicBool::new(false),
+            rested: AtomicBool::new(false),
             queued_us: micros(queued),
             gaps: AtomicU32::new(0),
             worst_gap_us: AtomicU32::new(0),
@@ -140,6 +143,10 @@ fn pulse_output_buffer(rate: u32) -> (cpal::BufferSize, Duration) {
 
 /// How often the output thread reports the stream's health.
 const HEALTH_REPORT: Duration = Duration::from_secs(5);
+const RESTING_WAIT: Duration = Duration::from_secs(5);
+/// Before a pause: the mixer takes the stops and the mute, and the sound
+/// already queued in the device plays out.
+const SETTLE: Duration = Duration::from_millis(100);
 
 /// Requests to the output thread.
 enum OutputCmd {
@@ -147,6 +154,8 @@ enum OutputCmd {
     SetDevice(Option<String>),
     /// Set the requested voice-only output (`None` = the main output).
     SetVoiceDevice(Option<String>),
+    /// Pause the stream (nothing is drawn from the mixer), or play it again.
+    Rest(bool),
 }
 
 pub(crate) struct OutputThread {
@@ -166,6 +175,12 @@ impl OutputThread {
     pub(crate) fn set_voice_device(&self, name: Option<String>) {
         if let Some(tx) = &self.ctl {
             let _ = tx.send(OutputCmd::SetVoiceDevice(name));
+        }
+    }
+
+    pub(crate) fn rest(&self, on: bool) {
+        if let Some(tx) = &self.ctl {
+            let _ = tx.send(OutputCmd::Rest(on));
         }
     }
 }
@@ -313,6 +328,8 @@ fn output_main(
 ) {
     let mut ready = Some(ready_tx);
     let mut voice = VoiceRoute::new(voice_ring.clone(), voice_separate.clone());
+    let mut resting = false;
+    let mut paused;
     loop {
         let mut reopen_now = false;
         voice.stop();
@@ -328,7 +345,10 @@ fn output_main(
                 if let Some(tx) = ready.take() {
                     let _ = tx.send(Ok(()));
                 }
-                voice.configure(&new_info, Instant::now());
+                paused = resting && pause(&stream);
+                if !resting {
+                    voice.configure(&new_info, Instant::now());
+                }
                 let watch = if wanted.is_none() {
                     devices::DefaultWatch::new(Direction::Output, &device)
                 } else {
@@ -338,11 +358,14 @@ fn output_main(
                 let mut last_watch = Instant::now();
                 let mut last_device_list = Instant::now();
                 loop {
-                    if last_report.elapsed() >= HEALTH_REPORT {
+                    if paused {
+                        last_report = Instant::now();
+                    } else if last_report.elapsed() >= HEALTH_REPORT {
                         health.report(last_report.elapsed().as_secs());
                         last_report = Instant::now();
                     }
                     if let Some(watch) = &watch
+                        && !paused
                         && last_watch.elapsed() >= devices::DefaultWatch::EVERY
                     {
                         last_watch = Instant::now();
@@ -353,11 +376,11 @@ fn output_main(
                         }
                     }
                     voice.check_stream(Instant::now());
-                    if last_device_list.elapsed() >= devices::DefaultWatch::EVERY {
+                    if !paused && last_device_list.elapsed() >= devices::DefaultWatch::EVERY {
                         last_device_list = Instant::now();
                         voice.check_devices(&new_info, Instant::now());
                     }
-                    match ctl.recv_timeout(Duration::from_millis(250)) {
+                    match ctl.recv_timeout(if paused { RESTING_WAIT } else { Duration::from_millis(250) }) {
                         Ok(OutputCmd::SetDevice(name)) => {
                             if name != wanted {
                                 wanted = name;
@@ -370,7 +393,30 @@ fn output_main(
                             if name != voice.wanted {
                                 voice.wanted = name;
                                 voice.backoff = VoiceBackoff::default();
-                                voice.configure(&new_info, Instant::now());
+                                if !resting {
+                                    voice.configure(&new_info, Instant::now());
+                                }
+                            }
+                        }
+                        Ok(OutputCmd::Rest(on)) => {
+                            if on != resting {
+                                resting = on;
+                                if on {
+                                    voice.stop();
+                                    thread::sleep(SETTLE);
+                                    paused = pause(&stream);
+                                } else {
+                                    voice.configure(&new_info, Instant::now());
+                                    if std::mem::take(&mut paused) {
+                                        health.rested.store(true, Ordering::Relaxed);
+                                        if let Err(e) = stream.play() {
+                                            log::warn!("audio output: not playing again ({e}); reopening the device");
+                                            voice.stop();
+                                            reopen_now = true;
+                                            break;
+                                        }
+                                    }
+                                }
                             }
                         }
                         Err(RecvTimeoutError::Timeout) => {
@@ -405,8 +451,19 @@ fn output_main(
                 voice.wanted = name;
                 voice.backoff = VoiceBackoff::default();
             }
+            Ok(OutputCmd::Rest(on)) => resting = on,
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+fn pause(stream: &cpal::Stream) -> bool {
+    match stream.pause() {
+        Ok(()) => true,
+        Err(e) => {
+            log::debug!("audio output: not paused ({e})");
+            false
         }
     }
 }
@@ -728,7 +785,10 @@ where
                 let mut m = mixer.lock();
                 adapter.fill(&mut m, data);
                 drop(m);
-                callback_health.record(start, previous.replace(start), data.len() / channels, rate);
+                let before = previous
+                    .replace(start)
+                    .filter(|_| !callback_health.rested.swap(false, Ordering::Relaxed));
+                callback_health.record(start, before, data.len() / channels, rate);
             },
             move |err| match err.kind() {
                 cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated | cpal::ErrorKind::HostUnavailable => {
@@ -762,7 +822,10 @@ where
             move |data: &mut [T], _| {
                 let start = Instant::now();
                 adapter.fill(&ring, data);
-                callback_health.record(start, previous.replace(start), data.len() / channels, rate);
+                let before = previous
+                    .replace(start)
+                    .filter(|_| !callback_health.rested.swap(false, Ordering::Relaxed));
+                callback_health.record(start, before, data.len() / channels, rate);
             },
             move |err| match err.kind() {
                 cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated | cpal::ErrorKind::HostUnavailable => {

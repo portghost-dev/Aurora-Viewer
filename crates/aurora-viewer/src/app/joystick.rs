@@ -335,6 +335,10 @@ impl App {
         }
     }
 
+    pub(super) fn rest_joystick(&mut self) {
+        self.joystick.backend.rest();
+    }
+
     pub(super) fn poll_joystick(&mut self, dt: f32) {
         if !self.panels.settings || !(self.focused || self.joystick.demo_started) {
             self.options_ui.cancel_joystick_capture();

@@ -20,7 +20,7 @@ use super::sound_reverb::{SEND_MAX, Sky};
 use aurora_audio::{AudioEngine, Channel, SoundClip};
 use aurora_render::{ParticleInstance, particle_flags};
 use glam::{Vec2, Vec3};
-use std::sync::{Once, OnceLock};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const CRACK_1: &[u8] = include_bytes!("../../../../assets/rain/thunder-crack-1.ogg");
@@ -191,25 +191,43 @@ impl Clips {
     }
 }
 
-fn clips() -> Option<&'static Clips> {
-    static CLIPS: OnceLock<Option<Clips>> = OnceLock::new();
-    static STARTED: Once = Once::new();
-    STARTED.call_once(|| {
-        std::thread::spawn(|| {
-            let decode = |name: &str, bytes: &[u8]| SoundClip::decode(bytes).map_err(|e| log::warn!("thunder {name}: {e}")).ok();
-            let all = (|| {
-                Some(Clips([
-                    decode("crack 1", CRACK_1)?,
-                    decode("crack 2", CRACK_2)?,
-                    decode("double", DOUBLE)?,
-                    decode("roll", ROLL)?,
-                    decode("far", FAR)?,
-                ]))
-            })();
-            let _ = CLIPS.set(all);
-        });
+enum Held {
+    Not,
+    Decoding,
+    Ready(Option<Arc<Clips>>),
+}
+
+static HELD: Mutex<Held> = Mutex::new(Held::Not);
+
+fn clips() -> Option<Arc<Clips>> {
+    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    match &*held {
+        Held::Ready(clips) => return clips.clone(),
+        Held::Decoding => return None,
+        Held::Not => *held = Held::Decoding,
+    }
+    drop(held);
+    std::thread::spawn(|| {
+        let decode = |name: &str, bytes: &[u8]| SoundClip::decode(bytes).map_err(|e| log::warn!("thunder {name}: {e}")).ok();
+        let all = (|| {
+            Some(Clips([
+                decode("crack 1", CRACK_1)?,
+                decode("crack 2", CRACK_2)?,
+                decode("double", DOUBLE)?,
+                decode("roll", ROLL)?,
+                decode("far", FAR)?,
+            ]))
+        })();
+        *HELD.lock().unwrap_or_else(PoisonError::into_inner) = Held::Ready(all.map(Arc::new));
     });
-    CLIPS.get().and_then(Option::as_ref)
+    None
+}
+
+pub fn rest() {
+    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    if matches!(*held, Held::Ready(Some(_))) {
+        *held = Held::Not;
+    }
 }
 
 /// What the thunder depends on, this frame.

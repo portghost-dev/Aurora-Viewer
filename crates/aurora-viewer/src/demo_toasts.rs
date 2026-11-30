@@ -9,13 +9,20 @@
 use aurora_net::NetEvent;
 use uuid::Uuid;
 
-/// The scenario, if asked: `1`, `bell`, `click`, `minimized` or `emote`.
+/// The scenario, if asked: `1`, `bell`, `click`, `minimized`, `emote`,
+/// `reply`, `quiet` or `tray`.
 pub fn mode() -> Option<String> {
     std::env::var("AURORA_DEMO_TOASTS").ok()
 }
 
 /// Frame at which the list under the bell opens.
 pub const LIST_AT: u64 = 1100;
+/// Frame at which the resident's card is answered (`reply`) or made quiet
+/// (`quiet`), as its buttons do (`ui::card_reply`).
+pub const CARD_AT: u64 = 960;
+/// Frame at which the viewer goes to the system tray (`tray`), the cards of
+/// the messages still up: they then stand on the desktop (`app/tray.rs`).
+pub const TRAY_AT: u64 = 950;
 /// Frame of the click on the resident's entry (`click`, `minimized`).
 pub const CLICK_AT: u64 = 1250;
 

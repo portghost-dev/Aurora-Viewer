@@ -657,6 +657,39 @@ impl SoundManager {
         self.drop_unused_clips(0, 0);
     }
 
+    pub fn rest(&mut self, engine: Option<&AudioEngine>) {
+        self.stop_previews(engine);
+        let now = Instant::now();
+        let mut looping = Vec::new();
+        for s in self.sources.values_mut() {
+            if let (Some(p), Some(e)) = (s.playing.take(), engine) {
+                e.stop_world(p.voice);
+            }
+            if s.flags & FLAG_LOOP != 0 {
+                s.pending = Some(now);
+                looping.push(s.sound);
+            } else {
+                s.pending = None;
+                s.queued = None;
+            }
+        }
+        for t in self.triggered.drain(..) {
+            if let (Some(p), Some(e)) = (t.playing, engine) {
+                e.stop_world(p.voice);
+            }
+        }
+        self.ui_pending.clear();
+        self.audible.clear();
+        for c in self.clips.values_mut() {
+            if !c.kept && c.clip.take().is_some() {
+                c.state = 5;
+            }
+        }
+        for sound in looping {
+            self.want(sound);
+        }
+    }
+
     /// Drops the least recently used decoded sounds past
     /// [`MAX_DECODED_CLIPS`] or [`DECODED_BUDGET`], except the kept ones
     /// and those playing or waiting to play (LLAudioEngine::getFreeBuffer

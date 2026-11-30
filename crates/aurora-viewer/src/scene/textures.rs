@@ -1995,6 +1995,16 @@ impl TextureStreamer {
         self.gpu_reset_into(new);
     }
 
+    pub fn forget_data(&mut self) {
+        for (id, e) in &mut self.entries {
+            if e.busy() || e.dirty_cache || e.data.is_empty() || self.legacy_bump_entries.contains_key(id) {
+                continue;
+            }
+            e.data = Arc::default();
+            e.cache_state = 0;
+        }
+    }
+
     fn gpu_reset_into(&mut self, new: &mut impl SlotTable) {
         // their staged data is in the old device's pool
         self.uploads = Default::default();

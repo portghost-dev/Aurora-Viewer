@@ -214,7 +214,9 @@ impl App {
         if let Some(id) = keyword_sound {
             log::debug!(target: "ui_sound", "UISndFSKeywordSound ({id})");
             self.scene.sounds.want_kept(id);
-            self.scene.sounds.play_ui(self.audio_engine.as_ref(), id);
+            if !self.tray.on() {
+                self.scene.sounds.play_ui(self.audio_engine.as_ref(), id);
+            }
         }
     }
 
@@ -230,7 +232,14 @@ impl App {
     /// One system notification, when the settings, the focus, do not
     /// disturb and the throttle let it through.
     pub(super) fn tell_system(&mut self, cause: Cause, notice: Notice) {
-        let forced = self.demo && crate::demo::attention::mode().is_some();
+        let forced = (self.demo && crate::demo::attention::mode().is_some())
+            // (in the tray a message shows as its card where the desktop
+            // lets the cards stand on their own; else, and while the tray's
+            // chat window is up in their place, here)
+            || (self.tray.on()
+                && (!self.tray.cards_hosted() || self.tray.chat_open())
+                && cause == Cause::Message
+                && matches!(notice.open, Open::Conversation(_)));
         if !notifies(&self.settings, forced, !self.attention.behind, self.world.status.dnd) {
             return;
         }
@@ -287,6 +296,8 @@ impl App {
     pub(super) fn attention_window(&mut self) {
         if let Some(g) = &self.gfx {
             self.attention.behind = !window_in_front(&g.window);
+        } else if self.tray.on() {
+            self.attention.behind = !self.outside.focused();
         }
         self.unread_title();
         if std::mem::take(&mut self.attention.flash)
@@ -355,6 +366,12 @@ impl App {
             if let Some(g) = &self.gfx {
                 g.window.set_minimized(false);
                 g.window.focus_window();
+            } else if self.tray.on() {
+                if matches!(open, Some(Open::Conversation(_) | Open::NearbyChat)) {
+                    self.tray.chat_wanted = true;
+                } else {
+                    self.tray.wake = true;
+                }
             }
             if !matches!(self.screen, super::Screen::World) {
                 continue;

@@ -646,6 +646,12 @@ impl Default for ToastPrefs {
 #[derive(Default)]
 pub struct Notifications {
     pub list: Vec<Notification>,
+    /// The conversations made quiet from their card (`ui::card_reply`):
+    /// no card for their messages until the viewer closes. Never saved.
+    pub quieted: std::collections::HashSet<Uuid>,
+    /// The cards of answered offers (`ui::card_offer`): they stand for no
+    /// unread message, and stay until their time is up.
+    pub after_offer: std::collections::HashSet<u64>,
     next: u64,
     /// Our legacy full name ("First Last"), for the answers that carry it.
     pub own_name: String,
@@ -924,11 +930,24 @@ impl Notifications {
         id
     }
 
+    /// An offer that arrives from a quiet giver waits in the list without a
+    /// card: what a resident gives is in the inventory all the same.
+    pub fn hush(&mut self, id: u64, giver: Uuid) {
+        if self.quieted.contains(&giver)
+            && let Some(n) = self.list.iter_mut().find(|n| n.id == id)
+        {
+            n.quiet = true;
+        }
+    }
+
     /// Forget the message entries of the conversations now read (opened in
     /// the Conversations window): the bell does not keep what was seen.
     pub fn acknowledge_messages(&mut self, read: impl Fn(&Uuid) -> bool) {
+        let after_offer = &self.after_offer;
         self.list
-            .retain(|n| !matches!(n.data, Data::Message { session, .. } if read(&session)));
+            .retain(|n| after_offer.contains(&n.id) || !matches!(n.data, Data::Message { session, .. } if read(&session)));
+        let list = &self.list;
+        self.after_offer.retain(|id| list.iter().any(|n| n.id == *id));
     }
 
     /// Close the script dialogs and text boxes that `closes` picks by their

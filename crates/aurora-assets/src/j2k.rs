@@ -858,6 +858,14 @@ thread_local! {
     static NATIVE: std::cell::RefCell<aurora_j2k::Decoder> = std::cell::RefCell::new(aurora_j2k::Decoder::new());
 }
 
+pub fn release_decoder() {
+    NATIVE.with(|decoder| {
+        if let Ok(mut decoder) = decoder.try_borrow_mut() {
+            *decoder = aurora_j2k::Decoder::new();
+        }
+    });
+}
+
 /// Decode a codestream with `aurora-j2k`: the first four components, as
 /// [`convert_image`] keeps them of an OpenJPEG decode.
 fn decode_native(cs: &[u8], reduce: u8, local_import: bool) -> Result<DecodedImage, aurora_j2k::Error> {

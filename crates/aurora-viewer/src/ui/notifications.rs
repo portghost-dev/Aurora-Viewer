@@ -276,11 +276,21 @@ pub(super) fn person_card(
     };
     let mut close = egui::Rect::NOTHING;
     let mut name_hover = None;
+    // Reply, Quiet and Open under a message of Aurora's center
+    // (`card_reply`); the Legacy toast keeps the Legacy Viewer's card
+    let actions = match n.data {
+        Data::Message { session, .. } if !toast => Some(session),
+        _ => None,
+    };
+    let mut actions_place = egui::Rect::NOTHING;
     let surface = if toast { p.panel } else { p.raised.gamma_multiply(0.55) };
     // a toast floats at its own width, a card fills its list
     let width = if toast { WIDTH - 18.0 } else { ui.available_width() - 16.0 };
     let body = |ui: &mut egui::Ui| {
         ui.set_width(width);
+        if !toast {
+            super::widgets::card_owner_line(ui, p);
+        }
         ui.horizontal_top(|ui| {
             let (pic, _) = ui.allocate_exact_size(Vec2::splat(PIC), egui::Sense::hover());
             wanted.insert(who);
@@ -340,6 +350,11 @@ pub(super) fn person_card(
                         world.notifications.names_of(n),
                     ));
                 }
+                if let Some(session) = actions {
+                    ui.add_space(2.0);
+                    let size = Vec2::new(ui.available_width(), super::card_reply::height(ui.ctx(), world, session));
+                    actions_place = ui.allocate_exact_size(size, egui::Sense::hover()).0;
+                }
             });
         });
     };
@@ -361,6 +376,17 @@ pub(super) fn person_card(
         egui::Sense::click(),
     );
     let on_close = cover.hover_pos().is_some_and(|pos| close.contains(pos));
+    // the row's buttons and field stand over the cover and answer first
+    let row = actions.and_then(|session| super::card_reply::show(ui, p, world, actions_place, session, &n.title));
+    match row {
+        Some(super::card_reply::Out::Open) => return Some(Response::Open),
+        Some(super::card_reply::Out::Dismiss) => return Some(Response::Dismiss),
+        None => {}
+    }
+    let on_actions = cover.interact_pointer_pos().is_some_and(|pos| actions_place.contains(pos));
+    if cover.clicked() && on_actions {
+        return None;
+    }
     if n.opens() && !on_close && cover.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }

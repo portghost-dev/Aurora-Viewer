@@ -49,6 +49,8 @@ pub mod buy_currency;
 pub mod buy_land;
 pub mod call_invite;
 pub mod camera_position;
+pub mod card_offer;
+pub mod card_reply;
 pub mod chat;
 pub mod chat_bubbles;
 pub mod click_away_focus;

@@ -394,7 +394,42 @@ pub struct Renderer {
     demo_hang: Option<(u64, wgpu::Queue)>,
 }
 
+static KEPT: parking_lot::Mutex<Option<wgpu::Instance>> = parking_lot::Mutex::new(None);
+
+pub(crate) fn shared_instance() -> Option<wgpu::Instance> {
+    KEPT.lock().clone()
+}
+
+impl crate::outside::OutsideHost for Renderer {
+    fn open_outside<W>(&mut self, key: u64, window: Arc<W>, width: u32, height: u32, sync: bool) -> Result<(), RenderError>
+    where
+        W: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + Send + Sync + 'static,
+    {
+        Renderer::open_outside(self, key, window, width, height, sync)
+    }
+
+    fn close_outside(&mut self, key: u64) {
+        Renderer::close_outside(self, key);
+    }
+
+    fn draw_outside(&mut self, key: u64, frame: crate::OutsideFrame) {
+        Renderer::draw_outside(self, key, frame);
+    }
+
+    fn outside_events(&mut self) -> Vec<crate::OutsideEvent> {
+        Renderer::outside_events(self)
+    }
+
+    fn max_texture_side(&self) -> usize {
+        self.device.limits().max_texture_dimension_2d as usize
+    }
+}
+
 impl Renderer {
+    pub fn keep_instance(&self) {
+        *KEPT.lock() = Some(self.instance.clone());
+    }
+
     /// Create the renderer on the native graphics backend for the given window, on
     /// the GPU `gpu` asks for (`adapter_choice::Wanted`: empty for the
     /// automatic choice).
@@ -447,11 +482,14 @@ impl Renderer {
             }
         };
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        let kept = KEPT.lock().clone().filter(|_| xr_graphics.is_none());
         #[allow(unused_mut)] // reassigned only by the Windows enumeration retries below
-        let mut instance = xr_graphics.as_ref().map_or_else(
-            || crate::dlss::instance(&desc()).unwrap_or_else(|| wgpu::Instance::new(desc())),
-            |g| g.instance.clone(),
-        );
+        let mut instance = kept.unwrap_or_else(|| {
+            xr_graphics.as_ref().map_or_else(
+                || crate::dlss::instance(&desc()).unwrap_or_else(|| wgpu::Instance::new(desc())),
+                |g| g.instance.clone(),
+            )
+        });
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         let _ = xr; // no VR on the other systems
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]

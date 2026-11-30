@@ -189,6 +189,12 @@ impl AudioEngine {
         self.inner.output.set_voice_device(name.filter(|name| !name.is_empty()));
     }
 
+    /// Pauses the output stream, or plays it again: while paused nothing
+    /// sounds and the device is asked for nothing.
+    pub fn rest(&self, on: bool) {
+        self.inner.output.rest(on);
+    }
+
     /// Sets a channel volume (linear, clamped to 0..=1).
     pub fn set_volume(&self, ch: Channel, v: f32) {
         self.inner.params.set_volume(ch, v);

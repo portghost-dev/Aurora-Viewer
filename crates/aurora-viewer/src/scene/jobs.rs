@@ -481,6 +481,10 @@ impl Jobs {
         let _ = self.trash.send(Box::new(value));
     }
 
+    pub fn on_every_thread(&self, work: impl Fn() + Send + Sync + 'static) {
+        self.pool.spawn_broadcast(move |_| work());
+    }
+
     pub fn pending(&self) -> usize {
         self.in_flight.load(Ordering::Relaxed)
     }

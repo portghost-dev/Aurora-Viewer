@@ -118,6 +118,10 @@ impl ExternalLinks {
             ..Default::default()
         }
     }
+
+    pub(super) fn waiting(&self) -> bool {
+        self.rx.as_ref().is_some_and(|rx| !rx.is_empty())
+    }
 }
 
 /// `--grid` / `--loginuri` on the settings (the login screen's grid).

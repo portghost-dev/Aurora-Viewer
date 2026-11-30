@@ -61,7 +61,7 @@ impl App {
         let home = std::cell::OnceCell::new();
         let release = self.outside.reconcile(
             event_loop,
-            own,
+            Some(own),
             renderer,
             egui_ctx,
             display_recovery,

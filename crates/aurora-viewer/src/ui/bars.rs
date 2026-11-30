@@ -148,6 +148,7 @@ pub enum BarAction {
     Photo360,
     /// The toolbar's Gaming mode, on or off (app/gaming_mode.rs).
     ToggleGamingMode,
+    SendToTray,
     /// Our profile on its Picks tab, or closed when Picks is shown
     /// (Avatar.TogglePicks, llviewermenu.cpp).
     MyPicks,
@@ -3290,6 +3291,7 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
         "avatar_align" => toggle(super::avatar_align::window(panels.avatar_align_mini), &mut panels.avatar_align),
         "face_nearest_avatar" => return BarAction::FaceNearestAvatar,
         "gaming_mode" => return BarAction::ToggleGamingMode,
+        "send_to_tray" => return BarAction::SendToTray,
         _ => {}
     }
     BarAction::None

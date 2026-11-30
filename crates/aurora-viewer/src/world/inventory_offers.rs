@@ -316,6 +316,7 @@ impl World {
                 task_offer: Some(offer),
             },
         );
+        self.notifications.hush(id, im.from_agent_id);
         // (a hidden owner is plain text: `refresh_task_inventory_offers`)
         if !own_object && named {
             self.notifications.link_name(id, owner, target);

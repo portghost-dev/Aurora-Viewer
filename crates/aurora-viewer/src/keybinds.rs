@@ -442,6 +442,10 @@ pub enum Action {
     /// menu_viewer.xml, `shortcut="control|\"`): the camera over our
     /// shoulder, on the last resident or object heard.
     LookAtLastChatter,
+    /// The newest message card takes the keyboard for a reply
+    /// (`ui::card_reply`), or its conversation opens when the card is gone.
+    /// Aurora's own.
+    ReplyToCard,
     /// LLViewerJoystick::toggleFlycam (menu_viewer.xml, Alt+Shift+F).
     Flycam,
     /// The Controls window, on its Camera tab (Firestorm's View › Camera
@@ -868,6 +872,7 @@ pub fn sections() -> &'static Vec<(&'static str, Vec<(Action, &'static str)>)> {
                     (Action::FocusSelection, aurora_i18n::tr!("keybinds-focus-selection")),
                     (Action::ZoomSelection, aurora_i18n::tr!("keybinds-zoom-selection")),
                     (Action::LookAtLastChatter, aurora_i18n::tr!("keybinds-look-at-last-chatter")),
+                    (Action::ReplyToCard, aurora_i18n::tr!("keybinds-reply-to-card")),
                     (Action::Flycam, aurora_i18n::tr!("joystick-flycam")),
                     (Action::CameraControls, aurora_i18n::tr!("controls-camera-title")),
                     (Action::LensZoomIn, aurora_i18n::tr!("keybinds-lens-zoom-in")),
@@ -1384,6 +1389,7 @@ impl KeyBindings {
             (Action::ZoomSelection, [kmod(K::KeyH, false, true), None]),
             // menu_viewer.xml: Look at Last Chatter, shortcut="control|\"
             (Action::LookAtLastChatter, [kmod(K::Backslash, true, false), None]),
+            (Action::ReplyToCard, [kmod(K::Backslash, true, true), None]),
             (Action::Flycam, [kalt(K::KeyF, false, true), None]),
             (Action::CameraControls, [kmod(K::KeyC, true, true), None]),
             (Action::LensZoomIn, [kmod(K::Digit0, true, false), kmod(K::Numpad0, true, false)]),
@@ -2633,6 +2639,7 @@ mod tests {
             (KeyCode::KeyH, m(false, false, false), Action::FocusSelection),
             (KeyCode::KeyH, m(false, true, false), Action::ZoomSelection),
             (KeyCode::Backslash, m(true, false, false), Action::LookAtLastChatter),
+            (KeyCode::Backslash, m(true, true, false), Action::ReplyToCard),
         ] {
             assert_eq!(kb.triggered(&Input::key(code), mods), Some(action), "{code:?} {mods:?}");
             assert_eq!(

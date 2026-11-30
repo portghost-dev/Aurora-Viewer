@@ -28,7 +28,7 @@ use super::{AXES, Device, GamepadButton, GamepadStyle, Snapshot};
 use parking_lot::Mutex;
 use std::sync::{
     Arc,
-    atomic::{AtomicU8, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
 };
 use std::time::{Duration, Instant};
 
@@ -49,6 +49,7 @@ pub enum Use {
 pub struct Backend {
     state: Arc<Mutex<Snapshot>>,
     mode: Arc<AtomicU8>,
+    resting: Arc<AtomicBool>,
 }
 
 impl Default for Backend {
@@ -57,9 +58,16 @@ impl Default for Backend {
         let mode = Arc::new(AtomicU8::new(Use::Off as u8));
         let weak = Arc::downgrade(&state);
         let wanted = mode.clone();
+        let resting = Arc::new(AtomicBool::new(false));
+        let rests = resting.clone();
         if let Err(e) = std::thread::Builder::new().name("joystick-input".into()).spawn(move || {
             let mut worker = Worker::default();
             while let Some(shared) = weak.upgrade() {
+                if rests.load(Ordering::Relaxed) {
+                    drop(shared);
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
                 let mode = match wanted.load(Ordering::Relaxed) {
                     3 => Use::Gamepad,
                     2 => Use::On,
@@ -76,12 +84,17 @@ impl Default for Backend {
             log::warn!("joystick input worker: {e}");
             state.lock().error = e.to_string();
         }
-        Self { state, mode }
+        Self { state, mode, resting }
     }
 }
 
 impl Backend {
+    pub fn rest(&self) {
+        self.resting.store(true, Ordering::Relaxed);
+    }
+
     pub fn poll(&self, mode: Use, latest: &mut Snapshot) {
+        self.resting.store(false, Ordering::Relaxed);
         self.mode.store(mode as u8, Ordering::Relaxed);
         if let Some(s) = self.state.try_lock() {
             latest.clone_from(&s);

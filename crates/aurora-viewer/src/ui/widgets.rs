@@ -2013,7 +2013,15 @@ impl<'a> Floater<'a> {
         let title_field_id = window_id.with("title_rename_field");
         let mut title_draft = title_draft_of(ctx, window_id, self.title_rename.as_ref());
         let mut title_finished: Option<bool> = None;
-        let builder = egui::ViewportBuilder::default().with_title(self.title.clone());
+        // several accounts go to the tray: a window of its own on the
+        // desktop says whose it is (`set_owner_mark`), in the system's title
+        // and, for the desktops that show none, at the left of its row
+        let owner = owner_mark(ctx);
+        let named = match &owner {
+            Some((name, _)) => format!("{name} · {}", self.title),
+            None => self.title.clone(),
+        };
+        let builder = egui::ViewportBuilder::default().with_title(named);
         let out = ctx.show_viewport_immediate(crate::outside::viewport(window_id), builder, |ui, _| {
             super::close_key::pressed_outside(ui.ctx(), window_id);
             // the window's own width, and the room at its right for what
@@ -2135,10 +2143,13 @@ impl<'a> Floater<'a> {
                             status_dot(ui, *dot);
                             ui.spacing_mut().item_spacing.x = 6.0;
                         }
-                        if self.title_rename.is_none() && self.title_note.is_none() {
+                        if self.title_rename.is_none() && self.title_note.is_none() && owner.is_none() {
                             return;
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            if let Some((name, tint)) = &owner {
+                                owner_label(ui, p, name, *tint);
+                            }
                             if let Some((name, allowed)) = &self.title_rename {
                                 let rect = floater_title_name(
                                     ui,
@@ -4514,6 +4525,74 @@ pub enum ActionKind {
     /// A wash of the danger color with its text in it, full when hovered:
     /// a destructive action that stays in view among flat ones (Leave).
     SoftDanger,
+}
+
+/// Whose viewer this is, for the windows that stand on the desktop on their
+/// own (`Floater::show_outside`, the cards of the tray): the account's name
+/// and its tint (`avatar_tint`), told each frame while several accounts of
+/// this PC go to the tray, `None` otherwise.
+pub fn set_owner_mark(ctx: &egui::Context, mark: Option<(String, [u8; 3])>) {
+    let id = egui::Id::unique("owner_mark");
+    ctx.data_mut(|d| match mark {
+        Some(mark) => {
+            d.insert_temp(id, mark);
+        }
+        None => d.remove::<(String, [u8; 3])>(id),
+    });
+}
+
+pub fn owner_mark(ctx: &egui::Context) -> Option<(String, [u8; 3])> {
+    ctx.data(|d| d.get_temp(egui::Id::unique("owner_mark")))
+}
+
+/// Whose the cards drawn next are, while they stand on the desktop for a
+/// viewer in the tray and several accounts of this PC have one
+/// (`App::tray_cards_pass`); none in the viewer's own window, whose cards
+/// are its own.
+pub fn set_card_owner(ctx: &egui::Context, mark: Option<(String, [u8; 3])>) {
+    let id = egui::Id::unique("card_owner");
+    ctx.data_mut(|d| match mark {
+        Some(mark) => {
+            d.insert_temp(id, mark);
+        }
+        None => d.remove::<(String, [u8; 3])>(id),
+    });
+}
+
+/// "for Tess", after a square of her tint, at the top of a card
+/// (`set_card_owner`); nothing where the cards are the window's own.
+pub fn card_owner_line(ui: &mut egui::Ui, p: &Palette) {
+    let Some((name, tint)) = ui.ctx().data(|d| d.get_temp::<(String, [u8; 3])>(egui::Id::unique("card_owner"))) else {
+        return;
+    };
+    // one line of small text, then the card as it is in the viewer
+    let line = Vec2::new(ui.available_width(), CARD_OWNER_LINE);
+    ui.allocate_ui_with_layout(line, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (square, _) = ui.allocate_exact_size(Vec2::splat(9.0), egui::Sense::hover());
+        // the account's own tint, the same as its tray icon's (`avatar_tint`)
+        let color = Color32::from_rgb(tint[0], tint[1], tint[2]);
+        ui.painter().rect_filled(square, inner_radius(ui.visuals()), color);
+        ui.label(
+            RichText::new(aurora_i18n::tr!("ui-card-for", name = name))
+                .size(11.0)
+                .color(p.muted),
+        );
+    });
+    ui.add_space(1.0);
+}
+
+/// The height of the line of `card_owner_line`.
+const CARD_OWNER_LINE: f32 = 14.0;
+
+/// A square of the account's tint, then its name.
+pub fn owner_label(ui: &mut egui::Ui, p: &Palette, name: &str, tint: [u8; 3]) {
+    ui.spacing_mut().item_spacing.x = 6.0;
+    let (square, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+    // the account's own tint, the same as its tray icon's (`avatar_tint`)
+    let color = Color32::from_rgb(tint[0], tint[1], tint[2]);
+    ui.painter().rect_filled(square, ui.visuals().widgets.inactive.corner_radius, color);
+    ui.label(RichText::new(name).size(12.0).strong().color(p.ink));
 }
 
 /// Filled button with a Tabler icon before its label: every kind is a plain

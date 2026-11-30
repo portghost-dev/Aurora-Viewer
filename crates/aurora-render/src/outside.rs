@@ -50,6 +50,23 @@ pub struct OutsideFrame {
     pub ui: EguiFrame,
 }
 
+pub trait OutsideHost {
+    fn open_outside<W>(
+        &mut self,
+        key: u64,
+        window: std::sync::Arc<W>,
+        width: u32,
+        height: u32,
+        sync: bool,
+    ) -> Result<(), crate::RenderError>
+    where
+        W: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + Send + Sync + 'static;
+    fn close_outside(&mut self, key: u64);
+    fn draw_outside(&mut self, key: u64, frame: OutsideFrame);
+    fn outside_events(&mut self) -> Vec<OutsideEvent>;
+    fn max_texture_side(&self) -> usize;
+}
+
 /// What became of a window outside on the render thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutsideEvent {

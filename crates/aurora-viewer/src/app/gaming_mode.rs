@@ -149,7 +149,7 @@ impl App {
 
     /// The memory the viewer can do without while gaming mode lasts goes
     /// back to the system, once (see the module).
-    fn release_memory(&mut self) {
+    pub(super) fn release_memory(&mut self) {
         let before = crate::sys_probe::process_memory();
         self.scene.sounds.release_idle();
         crate::allocator::collect();

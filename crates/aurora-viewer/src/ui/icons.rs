@@ -393,6 +393,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "layout-align-top",
     "layout-board-split",
     "layout-bottombar",
+    "layout-bottombar-collapse",
     "layout-cards",
     "layout-dashboard",
     "layout-sidebar-left-collapse",
@@ -949,6 +950,16 @@ fn rasterize_mask(bytes: &[u8], px: u32, shortcut: bool) -> Option<egui::ColorIm
         .flat_map(|p| [255, 255, 255, if shortcut { p[0] } else { p[3] }])
         .collect();
     Some(egui::ColorImage::from_rgba_unmultiplied([px as usize, px as usize], &rgba))
+}
+
+/// The brand's wolf as a mask (its coverage as alpha), `px` wide, centered
+/// on its content: the tray icon of an account among several
+/// (`app/tray.rs`) lays it over the account's tint.
+pub(crate) fn wolf_mask(px: u32) -> Option<egui::ColorImage> {
+    BRAND_SVGS
+        .first()
+        .and_then(|(_, svg)| rasterize_svg(svg, px))
+        .map(center_on_content)
 }
 
 /// Re-center an icon on its visible content (brand artwork does not sit in

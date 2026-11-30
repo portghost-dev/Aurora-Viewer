@@ -354,6 +354,9 @@ mod teleport_screen;
 mod texture_library;
 mod texture_refresh;
 mod toolbar_notecards;
+mod tray;
+#[cfg(target_os = "linux")]
+mod tray_surface;
 mod ui_image_cache;
 mod uninstall;
 mod update_notice;
@@ -1319,6 +1322,7 @@ pub struct App {
     busy_pause: busy_pause::BusyPause,
     /// The viewer stepped back for a game (app/gaming_mode.rs).
     gaming_mode: gaming_mode::GamingMode,
+    tray: tray::Tray,
     /// The other viewers on this PC (instances.rs).
     instances: crate::instances::Instances,
     /// The Down key's latch (FSCrouchToggle).
@@ -2617,6 +2621,7 @@ impl App {
             gpu_stall: Default::default(),
             busy_pause: Default::default(),
             gaming_mode: Default::default(),
+            tray: Default::default(),
             instances: crate::instances::Instances::new(),
             crouch_toggle: Default::default(),
             key_to_name: Vec::new(),
@@ -6067,6 +6072,7 @@ impl App {
             Action::FocusSelection => self.look_at_selection(false),
             Action::ZoomSelection => self.look_at_selection(true),
             Action::LookAtLastChatter => self.look_at_last_chatter(),
+            Action::ReplyToCard => self.reply_to_card(),
             Action::Chat => self.start_chat(),
             Action::ToggleMic => self.toggle_mic(),
             // the shortcuts of the windows, like their toolbar buttons: a
@@ -15665,6 +15671,13 @@ impl App {
             if self.frame_count == crate::demo::toasts::LIST_AT && (mode == "1" || mode == "bell") {
                 self.notif_ui.open = true;
             }
+            if self.frame_count == crate::demo::toasts::CARD_AT {
+                match mode.as_str() {
+                    "reply" => ui::card_reply::demo_reply(&self.egui_ctx, crate::demo::DEMO_NOVA, "On my way, two minutes"),
+                    "quiet" => ui::card_reply::demo_quiet(&self.egui_ctx, crate::demo::DEMO_NOVA),
+                    _ => {}
+                }
+            }
             if self.frame_count == crate::demo::toasts::CLICK_AT && (mode == "click" || mode == "minimized") {
                 // the click on the resident's toast, as the card answers it
                 let nova = self.world.notifications.list.iter().find_map(|n| match n.data {
@@ -15892,7 +15905,7 @@ impl App {
                     .iter()
                     .find(|n| n.kind == crate::world::notifications::Kind::Inventory);
                 if let Some(id) = offer.map(|n| n.id) {
-                    for cmd in self.world.respond_notification(id, r).0 {
+                    for cmd in self.respond_card(id, r).0 {
                         self.send(cmd);
                     }
                 }
@@ -17945,6 +17958,7 @@ impl App {
             }
             BarAction::ToggleImmersive => self.toggle_immersive(),
             BarAction::ToggleGamingMode => self.toggle_gaming_mode(),
+            BarAction::SendToTray => self.tray.wanted = true,
             BarAction::ImmersiveHuds(visible) => self.set_immersive_huds(visible),
             BarAction::HoverTips(menu) => {
                 let tips = &mut self.settings.hover_tips;
@@ -21490,6 +21504,7 @@ impl App {
                     contacts_people.extend(people);
                     self.panels.contacts = contacts_open;
                 }
+                let conversation_actions = self.tray.carry(conversation_actions);
                 for c in conversation_actions {
                     match c {
                         ui::chat::ConvAction::ColumnCollapsed(collapsed) => {
@@ -22206,6 +22221,8 @@ impl App {
                 };
                 // the cards read the world for their links' names (#898): the
                 // lists leave it while they are drawn, then come back
+                // the cards ask whether their resident is quiet (`ui::card_reply`)
+                ui::card_reply::set_quiet(&ctx, &self.world.notifications.quieted);
                 let mut list = std::mem::take(&mut self.world.notifications);
                 let mut hist = std::mem::take(&mut self.world.notification_history);
                 let (mut answers, asks) = if aurora {
@@ -22235,6 +22252,34 @@ impl App {
                 };
                 self.world.notifications = list;
                 self.world.notification_history = hist;
+                // what the message cards asked (`ui::card_reply`)
+                for ask in ui::card_reply::take(&ctx) {
+                    match ask {
+                        ui::card_reply::Ask::Send(session, text) => a.ims.push((session, text)),
+                        ui::card_reply::Ask::Quiet(session) => {
+                            self.world.notifications.quieted.insert(session);
+                        }
+                        ui::card_reply::Ask::Unquiet(session) => {
+                            self.world.notifications.quieted.remove(&session);
+                        }
+                        // as the conversation's "Show in inventory" does
+                        // (`AppLink::Inventory`)
+                        ui::card_reply::Ask::ShowItem(item) => {
+                            self.inventory_ui.show_notified(&self.world.inventory, item);
+                            ui::widgets::open_floater(&ctx, "inventory", &mut self.panels.inventory);
+                        }
+                        ui::card_reply::Ask::Mute { owner, group } => {
+                            let (name, kind) = if group {
+                                (self.world.session_title(&owner), crate::world::mutes::MuteType::Group)
+                            } else {
+                                (self.world.social.name_of(&owner), crate::world::mutes::MuteType::Agent)
+                            };
+                            if let Err(error) = self.world.block(owner, &name, kind) {
+                                self.world.system_notice(error, crate::world::notice_topics::Topic::Items);
+                            }
+                        }
+                    }
+                }
                 // the grip moved the center's width: kept, and saved when released
                 let width_committed = std::mem::take(&mut self.notif_ui.width_committed);
                 if demo_notif_width.is_none() {
@@ -22289,7 +22334,7 @@ impl App {
                         }
                         continue;
                     }
-                    let (cmds, url) = self.world.respond_notification(id, r);
+                    let (cmds, url) = self.respond_card(id, r);
                     for c in cmds {
                         if matches!(c, NetCommand::AcceptLure { .. }) {
                             self.request_user_teleport(c, String::new(), false);
@@ -26804,6 +26849,7 @@ impl ApplicationHandler for App {
         let from_outside = match self.outside_window_event(id, &event) {
             outside::Went::Own => false,
             outside::Went::Outside => return,
+            outside::Went::On if self.tray.on() => return,
             outside::Went::On => true,
         };
         self.typing_pointer.window_event(&event);
@@ -27572,6 +27618,28 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         crate::crash::pumped();
+        if crate::crash::quit_asked() {
+            if self.tray.on() {
+                self.tray_exit();
+            } else {
+                self.confirm_exit(ui::exit::Action::Quit);
+            }
+            if self.exit_prompt.quitting() {
+                crate::crash::quit_started();
+            }
+        }
+        if std::mem::take(&mut self.tray.wanted) {
+            self.enter_tray();
+        }
+        if self.tray.on() && !self.exit_windows_hidden {
+            self.tray_tick(event_loop);
+            return;
+        }
+        // whose viewer this is, for its windows outside (`avatar_tint`)
+        if self.in_world() {
+            let _ = self.tray_look(false);
+            self.presence_asks();
+        }
         if self.exit_windows_hidden {
             // A hidden window need not receive redraws. Finish the last scene
             // capture if requested, then only pump LogoutReply and the quit timer.
@@ -27598,6 +27666,16 @@ impl ApplicationHandler for App {
         self.attention_window();
         self.external_links();
         self.game_control_dispatch(event_loop);
+        // `AURORA_DEMO_TOASTS=tray`: the viewer goes to the tray with the
+        // scenario's cards up, which then stand on the desktop
+        if self.demo
+            && self.frame_count == crate::demo::toasts::TRAY_AT
+            && crate::demo::toasts::mode().as_deref() == Some("tray")
+            && self.gfx.is_some()
+            && !self.tray.on()
+        {
+            self.enter_tray();
+        }
         if self.gfx.as_ref().is_some_and(|g| !g.shown) {
             // Hidden windows may receive no RedrawRequested event. Keep
             // producing frames until a real presentation makes it visible,

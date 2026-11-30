@@ -812,6 +812,7 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "sha2",
+ "smithay-client-toolkit 0.19.2",
  "softbuffer",
  "spellbook",
  "sysinfo",

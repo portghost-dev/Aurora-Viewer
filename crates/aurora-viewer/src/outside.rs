@@ -60,7 +60,7 @@ use std::time::{Duration, Instant};
 
 use crate::theme::Palette;
 use crate::window_display::{self, OutsidePlacements, SavedWindowPlacement};
-use aurora_render::{EguiHandOver, OutsideEvent, OutsideFrame, Renderer};
+use aurora_render::{EguiHandOver, OutsideEvent, OutsideFrame, OutsideHost};
 use egui::epaint::ClippedShape;
 use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
@@ -664,6 +664,29 @@ struct Shared {
     /// What this frame's passes outside read that the viewer follows in
     /// every window (`heard`).
     heard: Vec<egui::Event>,
+    /// A surface that is not a window of the window library: the cards of
+    /// the tray on a layer-shell surface (`app/tray_surface.rs`).
+    foreign: Option<Foreign>,
+}
+
+/// A surface the viewer draws on that the window library does not hold:
+/// its size and its events come from who opened it (`Outside::open_foreign`).
+struct Foreign {
+    key: u64,
+    size: (u32, u32),
+    scale: f32,
+    /// Its events since its last pass.
+    events: Vec<egui::Event>,
+    /// It has the keyboard (a card's reply is being typed).
+    focused: bool,
+    pass: Option<Pass>,
+    /// The height its pass used, in points.
+    used: f32,
+}
+
+/// The viewport of the foreign surface.
+fn foreign_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("outside_foreign")
 }
 
 struct Native {
@@ -778,6 +801,17 @@ fn heard(events: &[egui::Event]) -> impl Iterator<Item = egui::Event> + '_ {
         .cloned()
 }
 
+/// What `body` draws goes to the foreign surface (`Outside::open_foreign`),
+/// in a pass of its own.
+pub fn show_foreign(ctx: &egui::Context, body: impl FnOnce(&mut egui::Ui)) {
+    let mut body = Some(body);
+    ctx.show_viewport_immediate(foreign_id(), egui::ViewportBuilder::default(), |ui, _| {
+        if let Some(body) = body.take() {
+            body(ui);
+        }
+    });
+}
+
 /// A field or a menu of the pass under way reads the keyboard.
 fn reads_keys(ctx: &egui::Context) -> bool {
     ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx)
@@ -826,6 +860,39 @@ fn pass(shared: &Rc<RefCell<Shared>>, ctx: &egui::Context, viewport: egui::Immed
     } = viewport;
     let clock = ctx.input(|i| (i.time, i.predicted_dt, i.max_texture_side));
     let zoom = ctx.zoom_factor();
+    // the foreign surface: its own events, at its own size
+    if ids.this == foreign_id() {
+        let Some((raw, size, scale, focused)) = shared.borrow_mut().foreign.as_mut().map(|f| {
+            let raw = egui::RawInput {
+                events: std::mem::take(&mut f.events),
+                ..Default::default()
+            };
+            (raw, f.size, f.scale, f.focused)
+        }) else {
+            return;
+        };
+        let input = pass_input(raw, ids, size, scale, zoom, focused, clock);
+        let passes = ctx.options(|o| o.max_passes);
+        ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::MIN);
+        let mut used = 0.0;
+        let mut out = ctx.run_ui(input, |ui| {
+            viewport_ui_cb(ui);
+            used = ui.min_rect().height();
+        });
+        ctx.options_mut(|o| o.max_passes = passes);
+        let mut shared = shared.borrow_mut();
+        shared.textures.append(out.textures_delta);
+        shared.commands.append(&mut out.platform_output.commands);
+        if let Some(f) = shared.foreign.as_mut() {
+            f.used = used;
+            f.pass = Some(Pass {
+                shapes: out.shapes,
+                pixels_per_point: out.pixels_per_point,
+                notice: false,
+            });
+        }
+        return;
+    }
     // a dialog's pass over a window ([`modal_window`]) is drawn in that
     // window, after the window's own pass, and reads its events
     let over = overlay_of(ctx, ids.this);
@@ -1080,8 +1147,8 @@ impl Outside {
     pub fn reconcile(
         &mut self,
         event_loop: &ActiveEventLoop,
-        own: &Window,
-        renderer: &mut Renderer,
+        own: Option<&Window>,
+        renderer: &mut impl OutsideHost,
         ctx: &egui::Context,
         display_recovery: bool,
         placements: &mut OutsidePlacements,
@@ -1096,7 +1163,7 @@ impl Outside {
                 d.remove_temp::<bool>(kept_id()).unwrap_or(false),
             )
         });
-        if display_recovery {
+        if display_recovery && let Some(own) = own {
             self.recover_display_changes(event_loop, own, placements);
         } else {
             self.displays = None;
@@ -1151,7 +1218,8 @@ impl Outside {
             // compositor is asked with the proof of it and brings the
             // window in front (`activation`); without, winit asks and the
             // compositor signals the window
-            let open: Vec<&Window> = std::iter::once(own)
+            let open: Vec<&Window> = own
+                .into_iter()
                 .chain(shared.windows.values().map(|native| native.window.as_ref()))
                 .collect();
             if !self.activation.ask(native.key, &open) {
@@ -1263,7 +1331,7 @@ impl Outside {
     pub fn open(
         &mut self,
         event_loop: &ActiveEventLoop,
-        renderer: &mut Renderer,
+        renderer: &mut impl OutsideHost,
         ctx: &egui::Context,
         id: egui::ViewportId,
         attributes: WindowAttributes,
@@ -1291,7 +1359,7 @@ impl Outside {
             &window,
             Some(window.scale_factor() as f32),
             None,
-            Some(renderer.device.limits().max_texture_dimension_2d as usize),
+            Some(renderer.max_texture_side()),
         );
         let focused = window.has_focus();
         self.shared.borrow_mut().windows.insert(
@@ -1326,7 +1394,7 @@ impl Outside {
 
     /// The window of `id` goes: hidden at once, gone when the render
     /// thread has destroyed its surface.
-    pub fn close(&mut self, renderer: &mut Renderer, ctx: &egui::Context, id: egui::ViewportId) {
+    pub fn close(&mut self, renderer: &mut impl OutsideHost, ctx: &egui::Context, id: egui::ViewportId) {
         let Some(native) = self.shared.borrow_mut().windows.remove(&id) else {
             return;
         };
@@ -1339,7 +1407,7 @@ impl Outside {
     /// What the render thread answered since the last frame; returns the
     /// windows it cannot draw, which are closed: one of the interface goes
     /// back inside the viewer's.
-    pub fn answers(&mut self, renderer: &mut Renderer, ctx: &egui::Context) -> Vec<egui::ViewportId> {
+    pub fn answers(&mut self, renderer: &mut impl OutsideHost, ctx: &egui::Context) -> Vec<egui::ViewportId> {
         let mut failed = Vec::new();
         for event in renderer.outside_events() {
             match event {
@@ -1540,6 +1608,78 @@ impl Outside {
         }
     }
 
+    /// The renderer draws on `surface`, which is no window of the window
+    /// library, `size` pixels at `scale`: what `show_foreign` draws goes
+    /// there (`hand`).
+    pub fn open_foreign<S>(&mut self, renderer: &mut impl OutsideHost, surface: Arc<S>, size: (u32, u32), scale: f32) -> Result<(), String>
+    where
+        S: winit::raw_window_handle::HasWindowHandle + winit::raw_window_handle::HasDisplayHandle + Send + Sync + 'static,
+    {
+        self.close_foreign(renderer);
+        self.keys += 1;
+        let key = self.keys;
+        renderer
+            .open_outside(key, surface, size.0, size.1, false)
+            .map_err(|e| e.to_string())?;
+        self.shared.borrow_mut().foreign = Some(Foreign {
+            key,
+            size,
+            scale,
+            events: Vec::new(),
+            focused: false,
+            pass: None,
+            used: 0.0,
+        });
+        Ok(())
+    }
+
+    pub fn close_foreign(&mut self, renderer: &mut impl OutsideHost) {
+        if let Some(f) = self.shared.borrow_mut().foreign.take() {
+            renderer.close_outside(f.key);
+        }
+    }
+
+    /// The foreign surface has another size.
+    pub fn foreign_sized(&mut self, size: (u32, u32)) {
+        if let Some(f) = self.shared.borrow_mut().foreign.as_mut() {
+            f.size = size;
+        }
+    }
+
+    /// The foreign surface has the keyboard, or not.
+    pub fn foreign_focused(&mut self, focused: bool) {
+        if let Some(f) = self.shared.borrow_mut().foreign.as_mut() {
+            f.focused = focused;
+        }
+    }
+
+    /// What happened over the foreign surface, for its next pass.
+    pub fn foreign_events(&mut self, mut events: Vec<egui::Event>) {
+        if let Some(f) = self.shared.borrow_mut().foreign.as_mut() {
+            f.events.append(&mut events);
+        }
+    }
+
+    /// The height the foreign surface's last pass used, in points.
+    pub fn foreign_used(&self) -> f32 {
+        self.shared.borrow().foreign.as_ref().map_or(0.0, |f| f.used)
+    }
+
+    pub fn run_commands(&mut self, event_loop: &ActiveEventLoop, commands: Vec<egui::OutputCommand>) {
+        if commands.is_empty() {
+            return;
+        }
+        if let Some(native) = self.shared.borrow_mut().windows.values_mut().next() {
+            let output = egui::PlatformOutput {
+                commands,
+                ..Default::default()
+            };
+            native
+                .input
+                .handle_platform_output_with_event_loop(&native.window, event_loop, output);
+        }
+    }
+
     /// What each window outside drew at this frame's pass, before it is
     /// handed to the renderer (`hand`).
     pub fn passes(&self, mut each: impl FnMut(&[ClippedShape])) {
@@ -1564,11 +1704,24 @@ impl Outside {
         &mut self,
         ctx: &egui::Context,
         hand_over: &mut EguiHandOver,
-        renderer: &mut Renderer,
+        renderer: &mut impl OutsideHost,
         clear: egui::Color32,
         textures_changed: bool,
     ) {
         let kept = kept(ctx);
+        if let Some(f) = self.shared.borrow_mut().foreign.as_mut()
+            && let Some(pass) = f.pass.take()
+        {
+            renderer.draw_outside(
+                f.key,
+                OutsideFrame {
+                    width: f.size.0,
+                    height: f.size.1,
+                    clear,
+                    ui: hand_over.frame(ctx, pass.shapes, egui::TexturesDelta::default(), pass.pixels_per_point),
+                },
+            );
+        }
         for native in self.shared.borrow_mut().windows.values_mut() {
             // a dialog over it at this frame takes its events at the next
             let overlay = native.overlay.take();

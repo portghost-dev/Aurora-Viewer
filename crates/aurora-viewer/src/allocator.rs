@@ -62,6 +62,49 @@ pub fn collect() {
     unsafe { mi_collect(true) }
 }
 
+pub fn trim() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
+pub fn page_out(wanted: &std::sync::atomic::AtomicBool) {
+    #[cfg(not(target_os = "linux"))]
+    let _ = wanted;
+    #[cfg(target_os = "linux")]
+    {
+        let compressed = std::fs::read_to_string("/proc/swaps")
+            .is_ok_and(|swaps| swaps.lines().count() > 1 && swaps.lines().skip(1).all(|device| device.starts_with("/dev/zram")));
+        let Some(maps) = compressed.then(|| std::fs::read_to_string("/proc/self/maps").ok()).flatten() else {
+            return;
+        };
+        for line in maps.lines() {
+            let mut fields = line.split_whitespace();
+            let (Some(range), Some("rw-p"), Some(_), Some(_), Some("0")) =
+                (fields.next(), fields.next(), fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            if !fields.next().is_some_and(|name| name == "[heap]" || name == "[anon:mimalloc]") {
+                continue;
+            }
+            if !wanted.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let Some((Ok(start), Ok(end))) = range
+                .split_once('-')
+                .map(|(start, end)| (usize::from_str_radix(start, 16), usize::from_str_radix(end, 16)))
+            else {
+                continue;
+            };
+            unsafe {
+                libc::madvise(start as *mut libc::c_void, end.saturating_sub(start), libc::MADV_PAGEOUT);
+            }
+        }
+    }
+}
+
 #[inline]
 fn use_system() -> bool {
     match CHOICE.load(Ordering::Relaxed) {
